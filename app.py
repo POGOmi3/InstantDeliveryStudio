@@ -108,9 +108,18 @@ WM_SLOT_MIN = 1
 WM_SLOT_MAX = 20
 COLOR_PRIMARY_BTN = "#2563eb" # メインアクションボタン
 COLOR_PRIMARY_HOVER = "#1d4ed8"
+COLOR_PRIMARY_PRESS = "#1e40af"
+COLOR_INPUT_PRESS = "#1a1d24"
 COLOR_TEXT_MAIN = "#f4f4f5"   # メイン文字
 COLOR_TEXT_SUB = "#9ca3af"    # ラベル・補足文字
 COLOR_TEXT_MUTED = "#6b7280"  # 非活性文字
+
+def _hex_to_rgb(h: str):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+STAGE_BG_RGB = _hex_to_rgb(COLOR_SURFACE)
+STAGE_SEL_RGB = _hex_to_rgb(COLOR_ACTIVE_ROW)
 
 
 def ui_font(size: int = 12, weight: str = "normal"):
@@ -948,6 +957,35 @@ def place_on_fixed_stage(img: Image.Image, stage_w: int, stage_h: int, bg_rgb=(2
     return stage
 
 
+def _draw_preview_outline(stage_img: Image.Image, content_size) -> Image.Image:
+    stage_w, stage_h = stage_img.size
+    cw, ch = int(content_size[0]), int(content_size[1])
+    if stage_w <= 0 or stage_h <= 0 or cw <= 0 or ch <= 0:
+        return stage_img.copy()
+
+    dummy = Image.new("RGB", (cw, ch))
+    dummy.thumbnail((stage_w, stage_h), Image.Resampling.LANCZOS)
+    tw, th = dummy.size
+    dummy.close()
+
+    if tw <= 0 or th <= 0:
+        return stage_img.copy()
+
+    ox = (stage_w - tw) // 2
+    oy = (stage_h - th) // 2
+
+    base_rgba = stage_img.convert("RGBA")
+    overlay = Image.new("RGBA", (stage_w, stage_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.rectangle(
+        [ox, oy, ox + tw - 1, oy + th - 1],
+        outline=(255, 255, 255, 26),
+        width=1
+    )
+    composited = Image.alpha_composite(base_rgba, overlay)
+    return composited.convert("RGB")
+
+
 def make_simulated_opposite_orientation(img: Image.Image) -> Image.Image:
     w, h = img.size
     if w >= h:
@@ -1257,7 +1295,7 @@ class PatternListItem(ctk.CTkFrame):
         self.enabled_var = ctk.BooleanVar(value=self.data.get("enabled", True))
         self.chk = ctk.CTkCheckBox(
             self, text="", variable=self.enabled_var, width=18, height=18,
-            checkbox_width=15, checkbox_height=15, corner_radius=4,
+            checkbox_width=15, checkbox_height=15, corner_radius=3,
             border_width=2, fg_color=COLOR_ACCENT, command=self._on_check_toggle
         )
         self.chk.pack(side="left", padx=(8, 6))
@@ -1318,13 +1356,13 @@ class PatternListItem(ctk.CTkFrame):
 
 
 # ==========================================
-# メインウィンドウ (v4.5.0)
+# メインウィンドウ (v4.6.0)
 # ==========================================
 
 class PhotoDeliveryApp(BaseWindowClass):
     def __init__(self):
         super().__init__()
-        self.title("Instant Delivery & SNS Studio  —  v4.5.0")
+        self.title("Instant Delivery & SNS Studio  —  v4.6.0")
 
         screen_w = max(800, int(self.winfo_screenwidth()))
         screen_h = max(600, int(self.winfo_screenheight()))
@@ -1379,7 +1417,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         ).pack(side="left", padx=16)
 
         ctk.CTkLabel(
-            top_bar, text="v4.5.0", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
+            top_bar, text="v4.6.0", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
         ).pack(side="left")
 
         self.pro_mode_var = ctk.BooleanVar(value=True)
@@ -1462,8 +1500,37 @@ class PhotoDeliveryApp(BaseWindowClass):
             command=command
         )
 
+    def _bind_press_feedback(self, btn, normal_color: str, press_color: str):
+        def _on_press(_event=None):
+            try:
+                if str(btn.cget("state")) == "disabled":
+                    return
+                if btn.cget("fg_color") != press_color:
+                    btn.configure(fg_color=press_color)
+            except Exception:
+                pass
+
+        def _on_release(_event=None):
+            try:
+                if str(btn.cget("state")) == "disabled":
+                    return
+                if btn.cget("fg_color") != normal_color:
+                    btn.configure(fg_color=normal_color)
+            except Exception:
+                pass
+
+        for target in (btn, getattr(btn, "_canvas", None), getattr(btn, "_text_label", None)):
+            if target is None:
+                continue
+            try:
+                target.bind("<ButtonPress-1>", _on_press, add="+")
+                target.bind("<ButtonRelease-1>", _on_release, add="+")
+                target.bind("<Leave>", _on_release, add="+")
+            except Exception:
+                pass
+
     def _build_left_pane(self):
-        sec1 = ctk.CTkFrame(self.left_pane, fg_color=COLOR_SURFACE, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        sec1 = ctk.CTkFrame(self.left_pane, fg_color=COLOR_SURFACE, corner_radius=6)
         sec1.pack(fill="x", pady=(0, 6))
 
         r_dnd = ctk.CTkFrame(sec1, fg_color="transparent")
@@ -1480,16 +1547,20 @@ class PhotoDeliveryApp(BaseWindowClass):
             self.drop_label.drop_target_register(DND_FILES)
             self.drop_label.dnd_bind("<<Drop>>", self._on_drop_files)
 
-        ctk.CTkButton(
+        folder_btn = ctk.CTkButton(
             r_dnd, text="フォルダ選択", width=92, height=28, corner_radius=4,
             fg_color=COLOR_PRIMARY_BTN, hover_color=COLOR_PRIMARY_HOVER, font=ui_font(11, "bold"),
             command=self.select_folder
-        ).pack(side="left", padx=2)
-        ctk.CTkButton(
+        )
+        self._bind_press_feedback(folder_btn, COLOR_PRIMARY_BTN, COLOR_PRIMARY_PRESS)
+        folder_btn.pack(side="left", padx=2)
+        file_btn = ctk.CTkButton(
             r_dnd, text="画像選択", width=74, height=28, corner_radius=4,
             fg_color=COLOR_INPUT, hover_color=COLOR_INPUT_HOVER, font=ui_font(11),
             command=self.select_files
-        ).pack(side="left", padx=(2, 0))
+        )
+        self._bind_press_feedback(file_btn, COLOR_INPUT, COLOR_INPUT_PRESS)
+        file_btn.pack(side="left", padx=(2, 0))
 
         r_opt = ctk.CTkFrame(sec1, fg_color="transparent")
         r_opt.pack(fill="x", padx=8, pady=(0, 6))
@@ -1527,7 +1598,7 @@ class PhotoDeliveryApp(BaseWindowClass):
             checkbox_width=15, checkbox_height=15, corner_radius=3, font=ui_font(11)
         ).pack(side="left", padx=(2, 0))
 
-        sec2 = ctk.CTkFrame(self.left_pane, fg_color=COLOR_SURFACE, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        sec2 = ctk.CTkFrame(self.left_pane, fg_color=COLOR_SURFACE, corner_radius=6)
         sec2.pack(fill="x", pady=(0, 6))
 
         l_head = ctk.CTkFrame(sec2, fg_color="transparent")
@@ -1541,7 +1612,7 @@ class PhotoDeliveryApp(BaseWindowClass):
 
         self.add_pat_btn = ctk.CTkButton(
             l_head, text="+ 追加", width=68, height=20, corner_radius=4,
-            fg_color=COLOR_INPUT, hover_color=COLOR_ACCENT, font=ui_font(11, "bold"),
+            fg_color=COLOR_INPUT, hover_color=COLOR_INPUT_HOVER, font=ui_font(11, "bold"),
             command=self.add_empty_pattern
         )
         self.add_pat_btn.pack(side="right")
@@ -1552,7 +1623,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.list_scroll.pack(fill="x", padx=4, pady=(0, 4))
 
         self.inspector_tabs = ctk.CTkTabview(
-            self.left_pane, fg_color=COLOR_SURFACE, corner_radius=6, border_width=1, border_color=COLOR_BORDER,
+            self.left_pane, fg_color=COLOR_SURFACE, corner_radius=6,
             segmented_button_fg_color=COLOR_BG,
             segmented_button_selected_color=COLOR_ACCENT,
             segmented_button_unselected_color=COLOR_ELEVATED
@@ -1579,7 +1650,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         )
         self.editing_title_lbl.pack(side="left", padx=6)
 
-        grid_card = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        grid_card = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6)
         grid_card.pack(fill="x", padx=6, pady=2)
 
         for col in range(3):
@@ -1655,7 +1726,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.insp_suffix_entry.pack(fill="x")
         self.insp_suffix_entry.bind("<KeyRelease>", lambda e: self._on_inspector_changed())
 
-        blur_card = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        blur_card = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6)
         blur_card.pack(fill="x", padx=6, pady=(5, 2))
 
         ctk.CTkLabel(
@@ -1699,7 +1770,7 @@ class PhotoDeliveryApp(BaseWindowClass):
 
         ctk.CTkButton(
             bar_row1, text="+ 追加", width=54, height=24, corner_radius=4,
-            fg_color=COLOR_INPUT, hover_color=COLOR_ACCENT, font=ui_font(11, "bold"),
+            fg_color=COLOR_INPUT, hover_color=COLOR_INPUT_HOVER, font=ui_font(11, "bold"),
             command=self._add_wm_slot
         ).pack(side="left", padx=2)
 
@@ -1722,7 +1793,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.wm_name_entry.pack(side="left", fill="x", expand=True)
         self.wm_name_entry.bind("<KeyRelease>", self._on_wm_name_edited)
 
-        self.wm_panel_container = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        self.wm_panel_container = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6)
         self.wm_panel_container.pack(fill="both", expand=True, padx=6, pady=2)
 
         defaults = [
@@ -1782,7 +1853,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         path_entry.insert(0, d.get("path", d.get("font_path", "")))
         pick_btn = ctk.CTkButton(
             r2, text="フォント選択", width=96, height=24, corner_radius=4,
-            fg_color=COLOR_INPUT, hover_color=COLOR_ACCENT, font=ui_font(11)
+            fg_color=COLOR_INPUT, hover_color=COLOR_INPUT_HOVER, font=ui_font(11)
         )
 
         def on_mode_change(choice, btn=pick_btn):
@@ -1937,7 +2008,7 @@ class PhotoDeliveryApp(BaseWindowClass):
                     self.wm_name_entry.insert(0, name_val)
 
     def _build_caption_tab(self, parent):
-        box = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        box = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6)
         box.pack(fill="both", expand=True, padx=6, pady=2)
 
         row1 = ctk.CTkFrame(box, fg_color="transparent")
@@ -1984,7 +2055,7 @@ class PhotoDeliveryApp(BaseWindowClass):
 
         ctk.CTkButton(
             row2, text="フォント選択", width=96, height=24, corner_radius=4,
-            fg_color=COLOR_INPUT, hover_color=COLOR_ACCENT, font=ui_font(11),
+            fg_color=COLOR_INPUT, hover_color=COLOR_INPUT_HOVER, font=ui_font(11),
             command=lambda: FontPickerDialog(self, self.cap_font_entry, on_change_callback=self.schedule_preview_update)
         ).pack(side="left")
 
@@ -2014,7 +2085,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.cap_replace_entry.bind("<KeyRelease>", lambda e: self.schedule_preview_update())
 
     def _build_camera_tab(self, parent):
-        left = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        left = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6)
         left.pack(side="left", fill="both", expand=True, padx=(4, 4), pady=2)
         ctk.CTkLabel(left, text="カメラ別 時刻オフセット (分 / 秒)", font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB).pack(anchor="w", padx=10, pady=6)
         self.cam_list_frame = ctk.CTkScrollableFrame(left, height=130, fg_color="transparent")
@@ -2022,7 +2093,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.cam_list_frame.pack(fill="both", expand=True, padx=4, pady=2)
         ctk.CTkLabel(self.cam_list_frame, text="写真読込時にカメラ機種を自動一覧化します", font=ui_font(11), text_color=COLOR_TEXT_MUTED).pack(anchor="w", padx=6, pady=6)
 
-        right = ctk.CTkFrame(parent, width=210, fg_color=COLOR_ELEVATED, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
+        right = ctk.CTkFrame(parent, width=210, fg_color=COLOR_ELEVATED, corner_radius=6)
         right.pack(side="right", fill="y", padx=(4, 4), pady=2)
         right.pack_propagate(False)
         ctk.CTkLabel(right, text="画質・メタデータ", font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB).pack(anchor="w", padx=10, pady=6)
@@ -2123,7 +2194,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         footer_bar.pack(fill="x", padx=12, pady=(2, 8))
         footer_bar.pack_propagate(False)
 
-        nav_box = ctk.CTkFrame(footer_bar, fg_color=COLOR_BG, corner_radius=5, border_width=1, border_color=COLOR_BORDER)
+        nav_box = ctk.CTkFrame(footer_bar, fg_color=COLOR_BG, corner_radius=8, border_width=1, border_color=COLOR_BORDER)
         nav_box.pack(side="left", fill="y", pady=3)
 
         ctk.CTkButton(
@@ -2152,6 +2223,7 @@ class PhotoDeliveryApp(BaseWindowClass):
             fg_color=COLOR_PRIMARY_BTN, hover_color=COLOR_PRIMARY_HOVER,
             font=ui_font(12, "bold"), command=self.start_batch_export
         )
+        self._bind_press_feedback(self.run_btn, COLOR_PRIMARY_BTN, COLOR_PRIMARY_PRESS)
         self.run_btn.pack(side="right", pady=3)
 
     def _on_preview_stage_configure(self, event):
@@ -2439,7 +2511,8 @@ class PhotoDeliveryApp(BaseWindowClass):
                         fg_color=COLOR_ACTIVE_ROW if is_sel else COLOR_SURFACE
                     )
                     rendered = render_single_pattern(base_im, meta, pat_data, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
-                    stage_img = place_on_fixed_stage(rendered, img_w, img_h, bg_rgb=(37, 42, 58) if is_sel else (22, 24, 29))
+                    stage_img = place_on_fixed_stage(rendered, img_w, img_h, bg_rgb=STAGE_SEL_RGB if is_sel else STAGE_BG_RGB)
+                    stage_img = _draw_preview_outline(stage_img, rendered.size)
 
                     state_dot = "• " if pat_data.get("enabled", True) else "(OFF) "
                     cell["title"].configure(
@@ -2483,8 +2556,10 @@ class PhotoDeliveryApp(BaseWindowClass):
             r_land = render_single_pattern(land_im, land_meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
             r_port = render_single_pattern(port_im, port_meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
 
-            stage_land = place_on_fixed_stage(r_land, img_w, img_h, bg_rgb=(22, 24, 29))
-            stage_port = place_on_fixed_stage(r_port, img_w, img_h, bg_rgb=(22, 24, 29))
+            stage_land = place_on_fixed_stage(r_land, img_w, img_h, bg_rgb=STAGE_BG_RGB)
+            stage_land = _draw_preview_outline(stage_land, r_land.size)
+            stage_port = place_on_fixed_stage(r_port, img_w, img_h, bg_rgb=STAGE_BG_RGB)
+            stage_port = _draw_preview_outline(stage_port, r_port.size)
 
             self.land_title.configure(text=f"横位置: {land_name}   ({pattern['aspect']} · {pattern['frame_style']})")
             ctk_l = ctk.CTkImage(light_image=stage_land, dark_image=stage_land, size=(img_w, img_h))
@@ -2513,7 +2588,8 @@ class PhotoDeliveryApp(BaseWindowClass):
             self.single_card.configure(width=card_frame_w, height=card_frame_h)
 
             rendered = render_single_pattern(base_im, meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
-            stage_single = place_on_fixed_stage(rendered, img_w, img_h, bg_rgb=(22, 24, 29))
+            stage_single = place_on_fixed_stage(rendered, img_w, img_h, bg_rgb=STAGE_BG_RGB)
+            stage_single = _draw_preview_outline(stage_single, rendered.size)
 
             self.single_title.configure(text=f"{name}   —   {pattern['folder']}  ({pattern['aspect']} · {pattern['frame_style']})")
             ctk_s = ctk.CTkImage(light_image=stage_single, dark_image=stage_single, size=(img_w, img_h))
