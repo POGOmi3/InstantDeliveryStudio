@@ -120,6 +120,7 @@ def _hex_to_rgb(h: str):
 
 STAGE_BG_RGB = _hex_to_rgb(COLOR_SURFACE)
 STAGE_SEL_RGB = _hex_to_rgb(COLOR_ACTIVE_ROW)
+PREVIEW_ZOOM_MAX_EDGE = 4096
 
 
 def ui_font(size: int = 12, weight: str = "normal"):
@@ -1356,13 +1357,13 @@ class PatternListItem(ctk.CTkFrame):
 
 
 # ==========================================
-# メインウィンドウ (v4.6.0)
+# メインウィンドウ (v4.7.0)
 # ==========================================
 
 class PhotoDeliveryApp(BaseWindowClass):
     def __init__(self):
         super().__init__()
-        self.title("Instant Delivery & SNS Studio  —  v4.6.0")
+        self.title("Instant Delivery & SNS Studio  —  v4.7.0")
 
         screen_w = max(800, int(self.winfo_screenwidth()))
         screen_h = max(600, int(self.winfo_screenheight()))
@@ -1393,6 +1394,13 @@ class PhotoDeliveryApp(BaseWindowClass):
         self._exif_cache = {}
         self._orientation_fallback_cache = {}
         self._last_stage_size = (0, 0)
+        self._zoom_level = 0
+        self._zoom_center = (0.5, 0.5)
+        self._zoom_cache_img = None
+        self._zoom_cache_key = None
+        self._zoom_stage_size = (0, 0)
+        self._zoom_view_rect = (0.0, 0.0, 1.0, 1.0)
+        self._pan_drag = None
         self._export_cancel_event = threading.Event()
         self._is_exporting = False
 
@@ -1417,7 +1425,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         ).pack(side="left", padx=16)
 
         ctk.CTkLabel(
-            top_bar, text="v4.6.0", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
+            top_bar, text="v4.7.0", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
         ).pack(side="left")
 
         self.pro_mode_var = ctk.BooleanVar(value=True)
@@ -2129,7 +2137,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.preview_layout_mode = ctk.CTkSegmentedButton(
             p_head, values=["全パターン比較", "縦横向き比較", "1枚拡大"], width=270, height=26,
             font=ui_font(11, "bold"), fg_color=COLOR_BG, selected_color=COLOR_ACCENT,
-            unselected_color=COLOR_ELEVATED, command=lambda _: self.schedule_preview_update()
+            unselected_color=COLOR_ELEVATED, command=lambda _: self._on_preview_mode_changed()
         )
         self.preview_layout_mode.set("縦横向き比較")
         self.preview_layout_mode.pack(side="right")
@@ -2189,6 +2197,9 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.single_title.pack(fill="x", pady=(5, 2), padx=8)
         self.single_img_lbl = ctk.CTkLabel(self.single_card, text="")
         self.single_img_lbl.pack(expand=True, pady=(0, 5))
+        self.single_img_lbl.bind("<Double-Button-1>", self._on_preview_double_click)
+        self.single_img_lbl.bind("<ButtonPress-1>", self._on_preview_pan_start)
+        self.single_img_lbl.bind("<B1-Motion>", self._on_preview_pan_drag)
 
         footer_bar = ctk.CTkFrame(self.right_pane, height=46, fg_color="transparent")
         footer_bar.pack(fill="x", padx=12, pady=(2, 8))
@@ -2307,6 +2318,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.insp_blur_strength_slider.set(d.get("blur_strength", 100.0), trigger=False)
         self._updating_inspector = False
 
+        self._reset_preview_zoom()
         self.schedule_preview_update()
 
     def _on_inspector_changed(self):
@@ -2331,16 +2343,35 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.schedule_preview_update()
 
     # --- 3モード対応 リアルタイムプレビュー描画 ---
+    def _on_preview_mode_changed(self):
+        self._reset_preview_zoom()
+        self.schedule_preview_update()
+
+    def _reset_preview_zoom(self):
+        self._zoom_level = 0
+        self._zoom_center = (0.5, 0.5)
+        self._zoom_cache_img = None
+        self._zoom_cache_key = None
+        self._zoom_view_rect = (0.0, 0.0, 1.0, 1.0)
+        self._pan_drag = None
+
     def schedule_preview_update(self):
         if self.preview_debounce_id is not None:
             self.after_cancel(self.preview_debounce_id)
-        self.preview_debounce_id = self.after(45, self._render_live_preview_now)
+        delay = 45
+        try:
+            if self._zoom_level > 0 and self.preview_layout_mode.get() == "1枚拡大":
+                delay = 300
+        except Exception:
+            pass
+        self.preview_debounce_id = self.after(delay, self._render_live_preview_now)
 
     def _prev_photo(self):
         if self.image_files:
             self.single_preview_index = (self.single_preview_index - 1) % len(self.image_files)
             self._cached_single_source = None
             self._cached_dual_sources = None
+            self._reset_preview_zoom()
             self.schedule_preview_update()
 
     def _next_photo(self):
@@ -2348,6 +2379,7 @@ class PhotoDeliveryApp(BaseWindowClass):
             self.single_preview_index = (self.single_preview_index + 1) % len(self.image_files)
             self._cached_single_source = None
             self._cached_dual_sources = None
+            self._reset_preview_zoom()
             self.schedule_preview_update()
 
     def _get_exif_cached(self, img_path: str):
@@ -2451,6 +2483,130 @@ class PhotoDeliveryApp(BaseWindowClass):
                 except Exception:
                     continue
         return 1.0
+
+    def _event_to_image_rel(self, event):
+        img_w, img_h = self._zoom_stage_size
+        if img_w <= 0 or img_h <= 0:
+            return (0.5, 0.5)
+        try:
+            scaling = self._get_stage_scaling()
+        except Exception:
+            scaling = 1.0
+        disp_w = img_w * scaling
+        disp_h = img_h * scaling
+        lw = self.single_img_lbl.winfo_width()
+        lh = self.single_img_lbl.winfo_height()
+        ox = (lw - disp_w) / 2.0
+        oy = (lh - disp_h) / 2.0
+        rx = (event.x - ox) / disp_w if disp_w > 0 else 0.5
+        ry = (event.y - oy) / disp_h if disp_h > 0 else 0.5
+        rx = min(1.0, max(0.0, rx))
+        ry = min(1.0, max(0.0, ry))
+        vx, vy, vw, vh = self._zoom_view_rect
+        return (vx + rx * vw, vy + ry * vh)
+
+    def _on_preview_double_click(self, event):
+        if not self.selected_item:
+            return
+        try:
+            if self.preview_layout_mode.get() != "1枚拡大":
+                return
+        except Exception:
+            return
+        ix, iy = self._event_to_image_rel(event)
+        self._zoom_level = (self._zoom_level + 1) % 3
+        if self._zoom_level == 0:
+            self._zoom_center = (0.5, 0.5)
+            self._zoom_view_rect = (0.0, 0.0, 1.0, 1.0)
+        else:
+            self._zoom_center = (ix, iy)
+        if self.preview_debounce_id is not None:
+            try:
+                self.after_cancel(self.preview_debounce_id)
+            except Exception:
+                pass
+            self.preview_debounce_id = None
+        self._render_live_preview_now()
+
+    def _on_preview_pan_start(self, event):
+        if self._zoom_level <= 0:
+            self._pan_drag = None
+            return
+        self._pan_drag = (event.x, event.y, self._zoom_center)
+
+    def _on_preview_pan_drag(self, event):
+        if self._pan_drag is None or self._zoom_level <= 0:
+            return
+        sx, sy, (cx0, cy0) = self._pan_drag
+        img_w, img_h = self._zoom_stage_size
+        if img_w <= 0 or img_h <= 0:
+            return
+        try:
+            scaling = self._get_stage_scaling()
+        except Exception:
+            scaling = 1.0
+        disp_w = img_w * scaling
+        disp_h = img_h * scaling
+        if disp_w <= 0 or disp_h <= 0:
+            return
+        _, _, vw, vh = self._zoom_view_rect
+        dx = (event.x - sx) / disp_w * vw
+        dy = (event.y - sy) / disp_h * vh
+        ncx = cx0 - dx
+        ncy = cy0 - dy
+        ncx = min(1.0 - vw / 2.0, max(vw / 2.0, ncx)) if vw < 1.0 else 0.5
+        ncy = min(1.0 - vh / 2.0, max(vh / 2.0, ncy)) if vh < 1.0 else 0.5
+        self._zoom_center = (ncx, ncy)
+        self._refresh_zoomed_single()
+
+    def _compose_zoomed_single(self, rendered, img_w, img_h):
+        try:
+            scaling = self._get_stage_scaling()
+        except Exception:
+            scaling = 1.0
+        phys_w = max(1, int(img_w * scaling))
+        phys_h = max(1, int(img_h * scaling))
+        rw, rh = rendered.size
+        factor = float(self._zoom_level) if self._zoom_level > 0 else 1.0
+
+        crop_w = phys_w / factor
+        crop_h = crop_w * (phys_h / phys_w)
+        if crop_h > rh:
+            crop_h = float(rh)
+            crop_w = crop_h * (phys_w / phys_h)
+        if crop_w > rw:
+            crop_w = float(rw)
+            crop_h = crop_w * (phys_h / phys_w)
+            if crop_h > rh:
+                crop_h = float(rh)
+
+        cx_px = self._zoom_center[0] * rw
+        cy_px = self._zoom_center[1] * rh
+        x0 = min(max(cx_px - crop_w / 2.0, 0.0), max(rw - crop_w, 0.0))
+        y0 = min(max(cy_px - crop_h / 2.0, 0.0), max(rh - crop_h, 0.0))
+
+        self._zoom_view_rect = (x0 / rw, y0 / rh, crop_w / rw, crop_h / rh)
+
+        box = (int(x0), int(y0), int(round(x0 + crop_w)), int(round(y0 + crop_h)))
+        crop = rendered.crop(box)
+        resample = Image.Resampling.NEAREST if self._zoom_level >= 2 else Image.Resampling.LANCZOS
+        scaled = crop.resize((max(1, int(round(crop_w * factor))), max(1, int(round(crop_h * factor)))), resample)
+        canvas = Image.new("RGB", (phys_w, phys_h), STAGE_BG_RGB)
+        px = (phys_w - scaled.width) // 2
+        py = (phys_h - scaled.height) // 2
+        canvas.paste(scaled, (px, py))
+        return canvas
+
+    def _refresh_zoomed_single(self):
+        if self._zoom_cache_img is None or self._zoom_level <= 0:
+            return
+        img_w, img_h = self._zoom_stage_size
+        if img_w <= 0 or img_h <= 0:
+            return
+        stage = self._compose_zoomed_single(self._zoom_cache_img, img_w, img_h)
+        ctk_s = ctk.CTkImage(light_image=stage, dark_image=stage, size=(img_w, img_h))
+        self.single_img_lbl.configure(image=ctk_s)
+        self.single_img_lbl.image = ctk_s
 
     def _render_live_preview_now(self):
         self.preview_debounce_id = None
@@ -2586,12 +2742,46 @@ class PhotoDeliveryApp(BaseWindowClass):
             max_edge = min(1000, max(520, int(1000 * scale)))
 
             self.single_card.configure(width=card_frame_w, height=card_frame_h)
+            self._zoom_stage_size = (img_w, img_h)
 
-            rendered = render_single_pattern(base_im, meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
-            stage_single = place_on_fixed_stage(rendered, img_w, img_h, bg_rgb=STAGE_BG_RGB)
-            stage_single = _draw_preview_outline(stage_single, rendered.size)
+            if self._zoom_level > 0:
+                key = (
+                    self.image_files[self.single_preview_index] if self.image_files else name,
+                    tuple(sorted(pattern.items())),
+                    repr(wm_cfgs),
+                    repr(cap_cfg),
+                )
+                if self._zoom_cache_img is None or self._zoom_cache_key != key:
+                    if self.image_files:
+                        src_path = self.image_files[self.single_preview_index]
+                        with Image.open(src_path) as raw_im:
+                            zoom_src = ImageOps.exif_transpose(raw_im).convert("RGB")
+                    else:
+                        zoom_src = base_im
+                    res_str = pattern.get("resolution", "オリジナル")
+                    if res_str == "オリジナル":
+                        natural_long = max(zoom_src.size)
+                    else:
+                        try:
+                            natural_long = int(res_str.replace("px", "").strip())
+                        except ValueError:
+                            natural_long = max(zoom_src.size)
+                    zoom_edge = max(800, min(PREVIEW_ZOOM_MAX_EDGE, natural_long))
+                    self._zoom_cache_img = render_single_pattern(
+                        base_im, meta, pattern, wm_cfgs, cap_cfg,
+                        preview_max_edge=zoom_edge
+                    )
+                    self._zoom_cache_key = key
+                stage_single = self._compose_zoomed_single(self._zoom_cache_img, img_w, img_h)
+                title_suffix = f"  ·  {self._zoom_level * 100}%"
+            else:
+                rendered = render_single_pattern(base_im, meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
+                stage_single = place_on_fixed_stage(rendered, img_w, img_h, bg_rgb=STAGE_BG_RGB)
+                stage_single = _draw_preview_outline(stage_single, rendered.size)
+                self._zoom_view_rect = (0.0, 0.0, 1.0, 1.0)
+                title_suffix = ""
 
-            self.single_title.configure(text=f"{name}   —   {pattern['folder']}  ({pattern['aspect']} · {pattern['frame_style']})")
+            self.single_title.configure(text=f"{name}   —   {pattern['folder']}  ({pattern['aspect']} · {pattern['frame_style']}){title_suffix}")
             ctk_s = ctk.CTkImage(light_image=stage_single, dark_image=stage_single, size=(img_w, img_h))
             self.single_img_lbl.configure(image=ctk_s)
             self.single_img_lbl.image = ctk_s
@@ -2633,6 +2823,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.single_preview_index = 0
         self._cached_dual_sources = None
         self._cached_single_source = None
+        self._reset_preview_zoom()
         self._exif_cache.clear()
         self._orientation_fallback_cache.clear()
 
