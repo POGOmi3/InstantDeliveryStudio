@@ -1318,13 +1318,13 @@ class PatternListItem(ctk.CTkFrame):
 
 
 # ==========================================
-# メインウィンドウ (v4.4.1)
+# メインウィンドウ (v4.5.0)
 # ==========================================
 
 class PhotoDeliveryApp(BaseWindowClass):
     def __init__(self):
         super().__init__()
-        self.title("Instant Delivery & SNS Studio  —  v4.4.1")
+        self.title("Instant Delivery & SNS Studio  —  v4.5.0")
 
         screen_w = max(800, int(self.winfo_screenwidth()))
         screen_h = max(600, int(self.winfo_screenheight()))
@@ -1379,7 +1379,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         ).pack(side="left", padx=16)
 
         ctk.CTkLabel(
-            top_bar, text="v4.4.1", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
+            top_bar, text="v4.5.0", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
         ).pack(side="left")
 
         self.pro_mode_var = ctk.BooleanVar(value=True)
@@ -1645,6 +1645,15 @@ class PhotoDeliveryApp(BaseWindowClass):
         )
         self.insp_exif_mode_cb.configure(height=24)
         self.insp_exif_mode_cb.pack(fill="x")
+
+        c22 = make_cell(2, 2, "ファイル名の印（任意）")
+        self.insp_suffix_entry = ctk.CTkEntry(
+            c22, height=24, corner_radius=4, fg_color=COLOR_INPUT,
+            border_width=1, border_color=COLOR_BORDER, font=ui_font(11),
+            placeholder_text="例: ロゴあり（空欄で付けない）"
+        )
+        self.insp_suffix_entry.pack(fill="x")
+        self.insp_suffix_entry.bind("<KeyRelease>", lambda e: self._on_inspector_changed())
 
         blur_card = ctk.CTkFrame(parent, fg_color=COLOR_ELEVATED, corner_radius=6, border_width=1, border_color=COLOR_BORDER)
         blur_card.pack(fill="x", padx=6, pady=(5, 2))
@@ -2164,9 +2173,9 @@ class PhotoDeliveryApp(BaseWindowClass):
 
     def _load_default_patterns(self):
         defaults = [
-            {"enabled": True, "folder": "01_Original_NoWM", "aspect": "元比率", "frame_style": "枠なし", "padding": "なし(0%)", "wm_place": "WMなし", "exif_print": "印字なし", "resolution": "オリジナル", "exif_mode": "③完全維持", "blur_bright": 0.0, "blur_strength": 100.0},
-            {"enabled": True, "folder": "02_Original_WM", "aspect": "元比率", "frame_style": "枠なし", "padding": "なし(0%)", "wm_place": "写真の内側", "exif_print": "印字なし", "resolution": "3000px", "exif_mode": "①納品最適(日時のみ)", "blur_bright": 0.0, "blur_strength": 100.0},
-            {"enabled": True, "folder": "03_SNS_1x1_Blur", "aspect": "1:1", "frame_style": "ブラー(明・すりガラス)", "padding": "中(7.5%)", "wm_place": "写真の内側", "exif_print": "センター2段", "resolution": "2160px", "exif_mode": "①納品最適(日時のみ)", "blur_bright": 0.0, "blur_strength": 100.0},
+            {"enabled": True, "folder": "01_Original_NoWM", "filename_suffix": "", "aspect": "元比率", "frame_style": "枠なし", "padding": "なし(0%)", "wm_place": "WMなし", "exif_print": "印字なし", "resolution": "オリジナル", "exif_mode": "③完全維持", "blur_bright": 0.0, "blur_strength": 100.0},
+            {"enabled": True, "folder": "02_Original_WM", "filename_suffix": "", "aspect": "元比率", "frame_style": "枠なし", "padding": "なし(0%)", "wm_place": "写真の内側", "exif_print": "印字なし", "resolution": "3000px", "exif_mode": "①納品最適(日時のみ)", "blur_bright": 0.0, "blur_strength": 100.0},
+            {"enabled": True, "folder": "03_SNS_1x1_Blur", "filename_suffix": "", "aspect": "1:1", "frame_style": "ブラー(明・すりガラス)", "padding": "中(7.5%)", "wm_place": "写真の内側", "exif_print": "センター2段", "resolution": "2160px", "exif_mode": "①納品最適(日時のみ)", "blur_bright": 0.0, "blur_strength": 100.0},
         ]
         for d in defaults:
             self.add_pattern_item(d, select_now=False)
@@ -2183,7 +2192,7 @@ class PhotoDeliveryApp(BaseWindowClass):
     def add_empty_pattern(self):
         idx = len(self.pattern_items) + 1
         self.add_pattern_item({
-            "enabled": True, "folder": f"0{idx}_SNS_Custom", "aspect": "4:5",
+            "enabled": True, "folder": f"0{idx}_SNS_Custom", "filename_suffix": "", "aspect": "4:5",
             "frame_style": "白枠", "padding": "中(7.5%)", "wm_place": "写真の内側",
             "exif_print": "センター2段", "resolution": "2160px", "exif_mode": "①納品最適(日時のみ)",
             "blur_bright": 0.0, "blur_strength": 100.0
@@ -2212,6 +2221,9 @@ class PhotoDeliveryApp(BaseWindowClass):
 
         self.insp_folder_entry.delete(0, "end")
         self.insp_folder_entry.insert(0, d.get("folder", "Output"))
+        self.insp_suffix_entry.delete(0, "end")
+        if d.get("filename_suffix", ""):
+            self.insp_suffix_entry.insert(0, d.get("filename_suffix", ""))
         self.insp_aspect_cb.set(d.get("aspect", "元比率"))
         self.insp_frame_cb.set(d.get("frame_style", "枠なし"))
         self.insp_pad_cb.set(d.get("padding", "なし(0%)"))
@@ -2230,6 +2242,7 @@ class PhotoDeliveryApp(BaseWindowClass):
             return
         d = self.selected_item.data
         d["folder"] = self.insp_folder_entry.get().strip() or "Output"
+        d["filename_suffix"] = self.insp_suffix_entry.get().strip()
         d["aspect"] = self.insp_aspect_cb.get()
         d["frame_style"] = self.insp_frame_cb.get()
         d["padding"] = self.insp_pad_cb.get()
@@ -2794,6 +2807,21 @@ class PhotoDeliveryApp(BaseWindowClass):
             used_folders.add(cand_folder.lower())
             pat["folder"] = cand_folder
 
+        used_tags = set()
+        for pat in active_patterns:
+            raw = str(pat.get("filename_suffix", "") or "").strip()
+            base_tag = _sanitize_fs_name(raw, "") if raw else ""
+            if not base_tag:
+                pat["_fname_tag"] = ""
+                continue
+            cand_tag = base_tag
+            tag_n = 2
+            while cand_tag.lower() in used_tags:
+                cand_tag = f"{base_tag}_{tag_n}"
+                tag_n += 1
+            used_tags.add(cand_tag.lower())
+            pat["_fname_tag"] = cand_tag
+
         make_zip = self.zip_var.get()
         make_contact = self.contact_sheet_var.get()
         sync_time = self.sync_time_var.get()
@@ -2879,7 +2907,9 @@ class PhotoDeliveryApp(BaseWindowClass):
                             current_stage = pat["folder"]
                             in_write_op = False
                             out_img = render_single_pattern(base_im, meta, pat, wm_cfgs, cap_cfg)
-                            out_path = delivery_root / pat["folder"] / base_filename
+                            tag = pat.get("_fname_tag", "")
+                            pat_filename = f"{base_filename[:-4]}_{tag}.jpg" if tag else base_filename
+                            out_path = delivery_root / pat["folder"] / pat_filename
                             exif_bytes = build_filtered_exif_bytes(meta, pat["exif_mode"], corr_dt, copyright_str)
 
                             save_kwargs = {"quality": jpeg_q, "subsampling": 0}
@@ -3024,11 +3054,13 @@ class PhotoDeliveryApp(BaseWindowClass):
                     for pat in active_patterns:
                         folder_path = delivery_root / pat["folder"]
                         zip_path = delivery_root / f"{pat['folder']}.zip"
+                        tag = pat.get("_fname_tag", "")
                         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                             for fname in sorted(succeeded_filenames):
-                                f = folder_path / fname
+                                actual_fname = f"{fname[:-4]}_{tag}.jpg" if tag else fname
+                                f = folder_path / actual_fname
                                 if f.is_file():
-                                    zf.write(f, arcname=fname)
+                                    zf.write(f, arcname=actual_fname)
                     zip_created = True
 
                 contact_info = "なし"
