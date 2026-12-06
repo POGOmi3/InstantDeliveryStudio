@@ -1062,7 +1062,7 @@ def build_filtered_exif_bytes(meta: dict, exif_mode: str, corrected_dt: datetime
     except Exception:
         return None
 
-def generate_contact_sheets(entries, delivery_root, event_name, total_count) -> int:
+def generate_contact_sheets(entries, delivery_root, event_name, total_count, earliest_dt=None) -> int:
     if not entries:
         return 0
 
@@ -1261,8 +1261,35 @@ def generate_contact_sheets(entries, delivery_root, event_name, total_count) -> 
             page_str = f"{page_idx + 1} / {total_pages}"
             _draw_anchored(draw, (SHEET_W // 2, footer_cy), page_str, f_page, HEADER_SUB_COLOR, "mm")
 
-            out_sheet_path = root_path / f"_contact_{page_idx + 1:02d}.jpg"
-            sheet.save(str(out_sheet_path), "JPEG", quality=88)
+            out_sheet_path = root_path / f"000_contact_{page_idx + 1:02d}.jpg"
+            sheet_dt = None
+            if earliest_dt is not None:
+                sheet_dt = earliest_dt - timedelta(minutes=total_pages - page_idx)
+            saved = False
+            if sheet_dt is not None:
+                try:
+                    dt_str = sheet_dt.strftime("%Y:%m:%d %H:%M:%S").encode("utf-8")
+                    exif_bytes = piexif.dump({
+                        "0th": {piexif.ImageIFD.DateTime: dt_str},
+                        "Exif": {
+                            piexif.ExifIFD.DateTimeOriginal: dt_str,
+                            piexif.ExifIFD.DateTimeDigitized: dt_str,
+                            piexif.ExifIFD.SubSecTimeOriginal: b"000",
+                        },
+                        "GPS": {}, "1st": {}, "thumbnail": None,
+                    })
+                    sheet.save(str(out_sheet_path), "JPEG", quality=88, exif=exif_bytes)
+                    saved = True
+                except Exception:
+                    saved = False
+            if not saved:
+                sheet.save(str(out_sheet_path), "JPEG", quality=88)
+            if sheet_dt is not None:
+                try:
+                    ts = sheet_dt.timestamp()
+                    os.utime(out_sheet_path, (ts, ts))
+                except Exception:
+                    pass
         finally:
             sheet.close()
 
@@ -3488,7 +3515,11 @@ class PhotoDeliveryApp(BaseWindowClass):
                     self.after(0, lambda: self.status_label.configure(text="コンタクトシート作成中..."))
                     try:
                         entries = [(item["path"], item["out_filename"]) for _, item in succeeded_records]
-                        pages = generate_contact_sheets(entries, delivery_root, event_base, len(entries))
+                        earliest_dt = min(
+                            (item["corrected_dt"] for _, item in succeeded_records if item.get("corrected_dt") is not None),
+                            default=None,
+                        )
+                        pages = generate_contact_sheets(entries, delivery_root, event_base, len(entries), earliest_dt=earliest_dt)
                         contact_info = f"作成 ({pages}シート)"
                     except Exception as exc:
                         sheet_err = f"{type(exc).__name__}: {exc}"
