@@ -2640,14 +2640,8 @@ class PhotoDeliveryApp(BaseWindowClass):
 
         crop_w = phys_w / factor
         crop_h = crop_w * (phys_h / phys_w)
-        if crop_h > rh:
-            crop_h = float(rh)
-            crop_w = crop_h * (phys_w / phys_h)
-        if crop_w > rw:
-            crop_w = float(rw)
-            crop_h = crop_w * (phys_h / phys_w)
-            if crop_h > rh:
-                crop_h = float(rh)
+        crop_w = min(crop_w, float(rw))
+        crop_h = min(crop_h, float(rh))
 
         cx_px = center[0] * rw
         cy_px = center[1] * rh
