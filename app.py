@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import math
 import time
 import zipfile
 import platform
@@ -121,6 +122,7 @@ def _hex_to_rgb(h: str):
 STAGE_BG_RGB = _hex_to_rgb(COLOR_SURFACE)
 STAGE_SEL_RGB = _hex_to_rgb(COLOR_ACTIVE_ROW)
 PREVIEW_ZOOM_MAX_EDGE = 4096
+PREVIEW_ZOOM_FACTORS = {1: 0.5, 2: 1.0}
 
 
 def ui_font(size: int = 12, weight: str = "normal"):
@@ -1060,7 +1062,7 @@ def build_filtered_exif_bytes(meta: dict, exif_mode: str, corrected_dt: datetime
     except Exception:
         return None
 
-def generate_contact_sheets(entries, delivery_root, event_name, total_count) -> int:
+def generate_contact_sheets(entries, delivery_root, event_name, total_count, earliest_dt=None) -> int:
     if not entries:
         return 0
 
@@ -1259,8 +1261,35 @@ def generate_contact_sheets(entries, delivery_root, event_name, total_count) -> 
             page_str = f"{page_idx + 1} / {total_pages}"
             _draw_anchored(draw, (SHEET_W // 2, footer_cy), page_str, f_page, HEADER_SUB_COLOR, "mm")
 
-            out_sheet_path = root_path / f"_contact_{page_idx + 1:02d}.jpg"
-            sheet.save(str(out_sheet_path), "JPEG", quality=88)
+            out_sheet_path = root_path / f"000_contact_{page_idx + 1:02d}.jpg"
+            sheet_dt = None
+            if earliest_dt is not None:
+                sheet_dt = earliest_dt - timedelta(seconds=10 * (total_pages - page_idx))
+            saved = False
+            if sheet_dt is not None:
+                try:
+                    dt_str = sheet_dt.strftime("%Y:%m:%d %H:%M:%S").encode("utf-8")
+                    exif_bytes = piexif.dump({
+                        "0th": {piexif.ImageIFD.DateTime: dt_str},
+                        "Exif": {
+                            piexif.ExifIFD.DateTimeOriginal: dt_str,
+                            piexif.ExifIFD.DateTimeDigitized: dt_str,
+                            piexif.ExifIFD.SubSecTimeOriginal: b"000",
+                        },
+                        "GPS": {}, "1st": {}, "thumbnail": None,
+                    })
+                    sheet.save(str(out_sheet_path), "JPEG", quality=88, exif=exif_bytes)
+                    saved = True
+                except Exception:
+                    saved = False
+            if not saved:
+                sheet.save(str(out_sheet_path), "JPEG", quality=88)
+            if sheet_dt is not None:
+                try:
+                    ts = sheet_dt.timestamp()
+                    os.utime(out_sheet_path, (ts, ts))
+                except Exception:
+                    pass
         finally:
             sheet.close()
 
@@ -1401,6 +1430,8 @@ class PhotoDeliveryApp(BaseWindowClass):
         self._zoom_stage_size = (0, 0)
         self._zoom_view_rect = (0.0, 0.0, 1.0, 1.0)
         self._pan_drag = None
+        self._zoom_anim = None
+        self._zoom_anim_id = None
         self._export_cancel_event = threading.Event()
         self._is_exporting = False
 
@@ -2200,6 +2231,8 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.single_img_lbl.bind("<Double-Button-1>", self._on_preview_double_click)
         self.single_img_lbl.bind("<ButtonPress-1>", self._on_preview_pan_start)
         self.single_img_lbl.bind("<B1-Motion>", self._on_preview_pan_drag)
+        self.single_img_lbl.bind("<ButtonRelease-1>", self._on_preview_pan_end)
+        self.single_img_lbl.bind("<Enter>", lambda _e: self._update_preview_cursor())
 
         footer_bar = ctk.CTkFrame(self.right_pane, height=46, fg_color="transparent")
         footer_bar.pack(fill="x", padx=12, pady=(2, 8))
@@ -2348,12 +2381,14 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.schedule_preview_update()
 
     def _reset_preview_zoom(self):
+        self._cancel_zoom_animation()
         self._zoom_level = 0
         self._zoom_center = (0.5, 0.5)
         self._zoom_cache_img = None
         self._zoom_cache_key = None
         self._zoom_view_rect = (0.0, 0.0, 1.0, 1.0)
         self._pan_drag = None
+        self._update_preview_cursor()
 
     def schedule_preview_update(self):
         if self.preview_debounce_id is not None:
@@ -2514,25 +2549,56 @@ class PhotoDeliveryApp(BaseWindowClass):
         except Exception:
             return
         ix, iy = self._event_to_image_rel(event)
+
+        pattern = self.selected_item.data
+        wm_cfgs = self._collect_wm_configs()
+        cap_cfg = self._collect_caption_config()
+        base_im, meta, name = self._get_current_photo_source()
+        self._ensure_zoom_cache(base_im, meta, pattern, wm_cfgs, cap_cfg, name)
+
+        disp = self._zoom_display_state()
+        if disp is None:
+            from_center, from_factor = (0.5, 0.5), self._fit_factor_for_cache()
+        else:
+            from_center, from_factor = disp
+
         self._zoom_level = (self._zoom_level + 1) % 3
         if self._zoom_level == 0:
+            to_center = (0.5, 0.5)
+            to_factor = self._fit_factor_for_cache()
             self._zoom_center = (0.5, 0.5)
-            self._zoom_view_rect = (0.0, 0.0, 1.0, 1.0)
+            dur_ms = 150
         else:
-            self._zoom_center = (ix, iy)
+            to_center = (ix, iy)
+            to_factor = PREVIEW_ZOOM_FACTORS[self._zoom_level]
+            self._zoom_center = to_center
+            dur_ms = 180
+
         if self.preview_debounce_id is not None:
             try:
                 self.after_cancel(self.preview_debounce_id)
             except Exception:
                 pass
             self.preview_debounce_id = None
+        self._start_zoom_animation(from_center, from_factor, to_center, to_factor, dur_ms)
         self._render_live_preview_now()
 
     def _on_preview_pan_start(self, event):
+        if self._zoom_anim is not None:
+            disp = self._zoom_display_state()
+            self._cancel_zoom_animation()
+            if self._zoom_level > 0 and disp is not None:
+                self._zoom_center = disp[0]
+                self._refresh_zoomed_single()
+            else:
+                self._pan_drag = None
+                self._render_live_preview_now()
+                return
         if self._zoom_level <= 0:
             self._pan_drag = None
             return
         self._pan_drag = (event.x, event.y, self._zoom_center)
+        self._update_preview_cursor()
 
     def _on_preview_pan_drag(self, event):
         if self._pan_drag is None or self._zoom_level <= 0:
@@ -2559,7 +2625,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         self._zoom_center = (ncx, ncy)
         self._refresh_zoomed_single()
 
-    def _compose_zoomed_single(self, rendered, img_w, img_h):
+    def _compose_zoomed_single(self, rendered, img_w, img_h, center=None, factor=None):
         try:
             scaling = self._get_stage_scaling()
         except Exception:
@@ -2567,21 +2633,18 @@ class PhotoDeliveryApp(BaseWindowClass):
         phys_w = max(1, int(img_w * scaling))
         phys_h = max(1, int(img_h * scaling))
         rw, rh = rendered.size
-        factor = float(self._zoom_level) if self._zoom_level > 0 else 1.0
+        if factor is None:
+            factor = PREVIEW_ZOOM_FACTORS.get(self._zoom_level, 1.0)
+        if center is None:
+            center = self._zoom_center
 
         crop_w = phys_w / factor
         crop_h = crop_w * (phys_h / phys_w)
-        if crop_h > rh:
-            crop_h = float(rh)
-            crop_w = crop_h * (phys_w / phys_h)
-        if crop_w > rw:
-            crop_w = float(rw)
-            crop_h = crop_w * (phys_h / phys_w)
-            if crop_h > rh:
-                crop_h = float(rh)
+        crop_w = min(crop_w, float(rw))
+        crop_h = min(crop_h, float(rh))
 
-        cx_px = self._zoom_center[0] * rw
-        cy_px = self._zoom_center[1] * rh
+        cx_px = center[0] * rw
+        cy_px = center[1] * rh
         x0 = min(max(cx_px - crop_w / 2.0, 0.0), max(rw - crop_w, 0.0))
         y0 = min(max(cy_px - crop_h / 2.0, 0.0), max(rh - crop_h, 0.0))
 
@@ -2589,8 +2652,10 @@ class PhotoDeliveryApp(BaseWindowClass):
 
         box = (int(x0), int(y0), int(round(x0 + crop_w)), int(round(y0 + crop_h)))
         crop = rendered.crop(box)
-        resample = Image.Resampling.NEAREST if self._zoom_level >= 2 else Image.Resampling.LANCZOS
-        scaled = crop.resize((max(1, int(round(crop_w * factor))), max(1, int(round(crop_h * factor)))), resample)
+        scaled = crop.resize(
+            (max(1, int(round(crop_w * factor))), max(1, int(round(crop_h * factor)))),
+            Image.Resampling.LANCZOS,
+        )
         canvas = Image.new("RGB", (phys_w, phys_h), STAGE_BG_RGB)
         px = (phys_w - scaled.width) // 2
         py = (phys_h - scaled.height) // 2
@@ -2598,15 +2663,138 @@ class PhotoDeliveryApp(BaseWindowClass):
         return canvas
 
     def _refresh_zoomed_single(self):
-        if self._zoom_cache_img is None or self._zoom_level <= 0:
+        if self._zoom_cache_img is None:
+            return
+        if self._zoom_level <= 0 and self._zoom_anim is None:
             return
         img_w, img_h = self._zoom_stage_size
         if img_w <= 0 or img_h <= 0:
             return
-        stage = self._compose_zoomed_single(self._zoom_cache_img, img_w, img_h)
+        disp = self._zoom_display_state()
+        if disp is None:
+            return
+        d_center, d_factor = disp
+        stage = self._compose_zoomed_single(
+            self._zoom_cache_img, img_w, img_h, center=d_center, factor=d_factor
+        )
         ctk_s = ctk.CTkImage(light_image=stage, dark_image=stage, size=(img_w, img_h))
         self.single_img_lbl.configure(image=ctk_s)
         self.single_img_lbl.image = ctk_s
+
+    def _ensure_zoom_cache(self, base_im, meta, pattern, wm_cfgs, cap_cfg, name):
+        key = (
+            self.image_files[self.single_preview_index] if self.image_files else name,
+            tuple(sorted(pattern.items())),
+            repr(wm_cfgs),
+            repr(cap_cfg),
+        )
+        if self._zoom_cache_img is not None and self._zoom_cache_key == key:
+            return
+        if self.image_files:
+            src_path = self.image_files[self.single_preview_index]
+            with Image.open(src_path) as raw_im:
+                zoom_src = ImageOps.exif_transpose(raw_im).convert("RGB")
+        else:
+            zoom_src = base_im
+        res_str = pattern.get("resolution", "オリジナル")
+        if res_str == "オリジナル":
+            natural_long = max(zoom_src.size)
+        else:
+            try:
+                natural_long = int(res_str.replace("px", "").strip())
+            except ValueError:
+                natural_long = max(zoom_src.size)
+        zoom_edge = max(800, min(PREVIEW_ZOOM_MAX_EDGE, natural_long))
+        self._zoom_cache_img = render_single_pattern(
+            zoom_src, meta, pattern, wm_cfgs, cap_cfg,
+            preview_max_edge=zoom_edge
+        )
+        self._zoom_cache_key = key
+
+    def _fit_factor_for_cache(self):
+        if self._zoom_cache_img is None:
+            return 1.0
+        img_w, img_h = self._zoom_stage_size
+        if img_w <= 0 or img_h <= 0:
+            return 1.0
+        try:
+            scaling = self._get_stage_scaling()
+        except Exception:
+            scaling = 1.0
+        phys_w = img_w * scaling
+        phys_h = img_h * scaling
+        rw, rh = self._zoom_cache_img.size
+        return min(phys_w / rw, phys_h / rh)
+
+    def _zoom_display_state(self):
+        anim = self._zoom_anim
+        if anim is not None:
+            p = (time.monotonic() - anim["start"]) / anim["dur"]
+            p = min(1.0, max(0.0, p))
+            e = 1.0 - (1.0 - p) ** 3
+            f = math.exp(
+                math.log(anim["from_factor"])
+                + (math.log(anim["to_factor"]) - math.log(anim["from_factor"])) * e
+            )
+            cx = anim["from_center"][0] + (anim["to_center"][0] - anim["from_center"][0]) * e
+            cy = anim["from_center"][1] + (anim["to_center"][1] - anim["from_center"][1]) * e
+            return ((cx, cy), f)
+        if self._zoom_level > 0:
+            return (self._zoom_center, PREVIEW_ZOOM_FACTORS[self._zoom_level])
+        return None
+
+    def _start_zoom_animation(self, from_center, from_factor, to_center, to_factor, dur_ms):
+        self._cancel_zoom_animation()
+        self._zoom_anim = {
+            "start": time.monotonic(),
+            "dur": max(0.01, dur_ms / 1000.0),
+            "from_center": from_center,
+            "from_factor": max(0.001, from_factor),
+            "to_center": to_center,
+            "to_factor": max(0.001, to_factor),
+        }
+        self._zoom_anim_id = self.after(16, self._zoom_anim_tick)
+
+    def _cancel_zoom_animation(self):
+        if self._zoom_anim_id is not None:
+            try:
+                self.after_cancel(self._zoom_anim_id)
+            except Exception:
+                pass
+            self._zoom_anim_id = None
+        self._zoom_anim = None
+
+    def _zoom_anim_tick(self):
+        if self._zoom_anim is None:
+            self._zoom_anim_id = None
+            return
+        p = (time.monotonic() - self._zoom_anim["start"]) / self._zoom_anim["dur"]
+        if p >= 1.0:
+            self._zoom_anim = None
+            self._zoom_anim_id = None
+            self._render_live_preview_now()
+            return
+        self._refresh_zoomed_single()
+        self._zoom_anim_id = self.after(16, self._zoom_anim_tick)
+
+    def _update_preview_cursor(self):
+        lbl = getattr(self, "single_img_lbl", None)
+        if lbl is None:
+            return
+        if self._pan_drag is not None:
+            cur = "fleur"
+        elif self._zoom_level > 0:
+            cur = "hand2"
+        else:
+            cur = "arrow"
+        try:
+            lbl.configure(cursor=cur)
+        except Exception:
+            pass
+
+    def _on_preview_pan_end(self, event=None):
+        self._pan_drag = None
+        self._update_preview_cursor()
 
     def _render_live_preview_now(self):
         self.preview_debounce_id = None
@@ -2744,36 +2932,20 @@ class PhotoDeliveryApp(BaseWindowClass):
             self.single_card.configure(width=card_frame_w, height=card_frame_h)
             self._zoom_stage_size = (img_w, img_h)
 
-            if self._zoom_level > 0:
-                key = (
-                    self.image_files[self.single_preview_index] if self.image_files else name,
-                    tuple(sorted(pattern.items())),
-                    repr(wm_cfgs),
-                    repr(cap_cfg),
-                )
-                if self._zoom_cache_img is None or self._zoom_cache_key != key:
-                    if self.image_files:
-                        src_path = self.image_files[self.single_preview_index]
-                        with Image.open(src_path) as raw_im:
-                            zoom_src = ImageOps.exif_transpose(raw_im).convert("RGB")
-                    else:
-                        zoom_src = base_im
-                    res_str = pattern.get("resolution", "オリジナル")
-                    if res_str == "オリジナル":
-                        natural_long = max(zoom_src.size)
-                    else:
-                        try:
-                            natural_long = int(res_str.replace("px", "").strip())
-                        except ValueError:
-                            natural_long = max(zoom_src.size)
-                    zoom_edge = max(800, min(PREVIEW_ZOOM_MAX_EDGE, natural_long))
-                    self._zoom_cache_img = render_single_pattern(
-                        base_im, meta, pattern, wm_cfgs, cap_cfg,
-                        preview_max_edge=zoom_edge
+            if self._zoom_level > 0 or self._zoom_anim is not None:
+                self._ensure_zoom_cache(base_im, meta, pattern, wm_cfgs, cap_cfg, name)
+                disp = self._zoom_display_state()
+                if disp is not None:
+                    d_center, d_factor = disp
+                    stage_single = self._compose_zoomed_single(
+                        self._zoom_cache_img, img_w, img_h, center=d_center, factor=d_factor
                     )
-                    self._zoom_cache_key = key
-                stage_single = self._compose_zoomed_single(self._zoom_cache_img, img_w, img_h)
-                title_suffix = f"  ·  {self._zoom_level * 100}%"
+                else:
+                    stage_single = self._compose_zoomed_single(self._zoom_cache_img, img_w, img_h)
+                if self._zoom_level > 0:
+                    title_suffix = f"  ·  {int(round(PREVIEW_ZOOM_FACTORS[self._zoom_level] * 100))}%"
+                else:
+                    title_suffix = ""
             else:
                 rendered = render_single_pattern(base_im, meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
                 stage_single = place_on_fixed_stage(rendered, img_w, img_h, bg_rgb=STAGE_BG_RGB)
@@ -2785,6 +2957,7 @@ class PhotoDeliveryApp(BaseWindowClass):
             ctk_s = ctk.CTkImage(light_image=stage_single, dark_image=stage_single, size=(img_w, img_h))
             self.single_img_lbl.configure(image=ctk_s)
             self.single_img_lbl.image = ctk_s
+            self._update_preview_cursor()
 
         self._register_drop_recursive(self.preview_stage)
 
@@ -3336,7 +3509,11 @@ class PhotoDeliveryApp(BaseWindowClass):
                     self.after(0, lambda: self.status_label.configure(text="コンタクトシート作成中..."))
                     try:
                         entries = [(item["path"], item["out_filename"]) for _, item in succeeded_records]
-                        pages = generate_contact_sheets(entries, delivery_root, event_base, len(entries))
+                        earliest_dt = min(
+                            (item["corrected_dt"] for _, item in succeeded_records if item.get("corrected_dt") is not None),
+                            default=None,
+                        )
+                        pages = generate_contact_sheets(entries, delivery_root, event_base, len(entries), earliest_dt=earliest_dt)
                         contact_info = f"作成 ({pages}シート)"
                     except Exception as exc:
                         sheet_err = f"{type(exc).__name__}: {exc}"
