@@ -1264,7 +1264,7 @@ def generate_contact_sheets(entries, delivery_root, event_name, total_count, ear
             out_sheet_path = root_path / f"000_contact_{page_idx + 1:02d}.jpg"
             sheet_dt = None
             if earliest_dt is not None:
-                sheet_dt = earliest_dt - timedelta(minutes=total_pages - page_idx)
+                sheet_dt = earliest_dt - timedelta(seconds=10 * (total_pages - page_idx))
             saved = False
             if sheet_dt is not None:
                 try:
