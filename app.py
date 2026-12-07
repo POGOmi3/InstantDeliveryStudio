@@ -1422,6 +1422,10 @@ class PhotoDeliveryApp(BaseWindowClass):
         self._cached_single_source = None
         self._exif_cache = {}
         self._orientation_fallback_cache = {}
+        self._dual_land_index = 0
+        self._dual_port_index = 0
+        self._dual_active = "land"
+        self._orientation_lists_cache = None
         self._last_stage_size = (0, 0)
         self._zoom_level = 0
         self._zoom_center = (0.5, 0.5)
@@ -2205,18 +2209,58 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.land_card = ctk.CTkFrame(self.dual_stage, fg_color=COLOR_SURFACE, corner_radius=5, border_width=1, border_color=COLOR_BORDER)
         self.land_card.pack(expand=True, pady=(2, 3))
         self.land_card.pack_propagate(False)
-        self.land_title = ctk.CTkLabel(self.land_card, text="LANDSCAPE", height=18, anchor="center", font=ui_font(11), text_color=COLOR_TEXT_SUB)
-        self.land_title.pack(fill="x", pady=(4, 2), padx=6)
+        land_head = ctk.CTkFrame(self.land_card, fg_color="transparent", height=22)
+        land_head.pack(fill="x", padx=6, pady=(3, 1))
+        land_head.pack_propagate(False)
+        self.dual_land_prev_btn = ctk.CTkButton(
+            land_head, text="‹", width=22, height=18, corner_radius=3,
+            fg_color="transparent", hover_color=COLOR_INPUT,
+            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            command=lambda: self._step_dual("land", -1)
+        )
+        self.dual_land_prev_btn.pack(side="left")
+        self.land_title = ctk.CTkLabel(land_head, text="LANDSCAPE", anchor="center", font=ui_font(11), text_color=COLOR_TEXT_SUB)
+        self.land_title.pack(side="left", fill="x", expand=True, padx=2)
+        self.dual_land_next_btn = ctk.CTkButton(
+            land_head, text="›", width=22, height=18, corner_radius=3,
+            fg_color="transparent", hover_color=COLOR_INPUT,
+            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            command=lambda: self._step_dual("land", 1)
+        )
+        self.dual_land_next_btn.pack(side="right")
         self.land_img_lbl = ctk.CTkLabel(self.land_card, text="")
         self.land_img_lbl.pack(expand=True, pady=(0, 4))
+        self.land_card.bind("<Button-1>", lambda _e: self._activate_dual_pane("land"))
+        self.land_title.bind("<Button-1>", lambda _e: self._activate_dual_pane("land"))
+        self.land_img_lbl.bind("<Button-1>", lambda _e: self._activate_dual_pane("land"))
 
         self.port_card = ctk.CTkFrame(self.dual_stage, fg_color=COLOR_SURFACE, corner_radius=5, border_width=1, border_color=COLOR_BORDER)
         self.port_card.pack(expand=True, pady=(3, 2))
         self.port_card.pack_propagate(False)
-        self.port_title = ctk.CTkLabel(self.port_card, text="PORTRAIT", height=18, anchor="center", font=ui_font(11), text_color=COLOR_TEXT_SUB)
-        self.port_title.pack(fill="x", pady=(4, 2), padx=6)
+        port_head = ctk.CTkFrame(self.port_card, fg_color="transparent", height=22)
+        port_head.pack(fill="x", padx=6, pady=(3, 1))
+        port_head.pack_propagate(False)
+        self.dual_port_prev_btn = ctk.CTkButton(
+            port_head, text="‹", width=22, height=18, corner_radius=3,
+            fg_color="transparent", hover_color=COLOR_INPUT,
+            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            command=lambda: self._step_dual("port", -1)
+        )
+        self.dual_port_prev_btn.pack(side="left")
+        self.port_title = ctk.CTkLabel(port_head, text="PORTRAIT", anchor="center", font=ui_font(11), text_color=COLOR_TEXT_SUB)
+        self.port_title.pack(side="left", fill="x", expand=True, padx=2)
+        self.dual_port_next_btn = ctk.CTkButton(
+            port_head, text="›", width=22, height=18, corner_radius=3,
+            fg_color="transparent", hover_color=COLOR_INPUT,
+            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            command=lambda: self._step_dual("port", 1)
+        )
+        self.dual_port_next_btn.pack(side="right")
         self.port_img_lbl = ctk.CTkLabel(self.port_card, text="")
         self.port_img_lbl.pack(expand=True, pady=(0, 4))
+        self.port_card.bind("<Button-1>", lambda _e: self._activate_dual_pane("port"))
+        self.port_title.bind("<Button-1>", lambda _e: self._activate_dual_pane("port"))
+        self.port_img_lbl.bind("<Button-1>", lambda _e: self._activate_dual_pane("port"))
 
         # --- モード3: 1枚拡大表示 ---
         self.single_stage = ctk.CTkFrame(self.preview_stage, fg_color="transparent")
@@ -2378,6 +2422,21 @@ class PhotoDeliveryApp(BaseWindowClass):
     # --- 3モード対応 リアルタイムプレビュー描画 ---
     def _on_preview_mode_changed(self):
         self._reset_preview_zoom()
+        try:
+            mode = self.preview_layout_mode.get()
+        except Exception:
+            mode = None
+        if mode == "縦横向き比較" and self.image_files:
+            land_paths, port_paths = self._get_orientation_lists()
+            cur = self.image_files[max(0, min(self.single_preview_index, len(self.image_files) - 1))]
+            if cur in land_paths:
+                self._dual_land_index = land_paths.index(cur)
+                self._dual_active = "land"
+                self._cached_dual_sources = None
+            elif cur in port_paths:
+                self._dual_port_index = port_paths.index(cur)
+                self._dual_active = "port"
+                self._cached_dual_sources = None
         self.schedule_preview_update()
 
     def _reset_preview_zoom(self):
@@ -2402,20 +2461,36 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.preview_debounce_id = self.after(delay, self._render_live_preview_now)
 
     def _prev_photo(self):
-        if self.image_files:
-            self.single_preview_index = (self.single_preview_index - 1) % len(self.image_files)
-            self._cached_single_source = None
-            self._cached_dual_sources = None
-            self._reset_preview_zoom()
-            self.schedule_preview_update()
+        if not self.image_files:
+            return
+        try:
+            mode = self.preview_layout_mode.get()
+        except Exception:
+            mode = None
+        if mode == "縦横向き比較":
+            self._step_dual(self._dual_active, -1)
+            return
+        self.single_preview_index = (self.single_preview_index - 1) % len(self.image_files)
+        self._cached_single_source = None
+        self._cached_dual_sources = None
+        self._reset_preview_zoom()
+        self.schedule_preview_update()
 
     def _next_photo(self):
-        if self.image_files:
-            self.single_preview_index = (self.single_preview_index + 1) % len(self.image_files)
-            self._cached_single_source = None
-            self._cached_dual_sources = None
-            self._reset_preview_zoom()
-            self.schedule_preview_update()
+        if not self.image_files:
+            return
+        try:
+            mode = self.preview_layout_mode.get()
+        except Exception:
+            mode = None
+        if mode == "縦横向き比較":
+            self._step_dual(self._dual_active, 1)
+            return
+        self.single_preview_index = (self.single_preview_index + 1) % len(self.image_files)
+        self._cached_single_source = None
+        self._cached_dual_sources = None
+        self._reset_preview_zoom()
+        self.schedule_preview_update()
 
     def _get_exif_cached(self, img_path: str):
         cached = self._exif_cache.get(img_path)
@@ -2444,62 +2519,88 @@ class PhotoDeliveryApp(BaseWindowClass):
         self._cached_single_source = (self.single_preview_index, base_im, meta, name)
         return base_im, meta, name
 
+    def _get_orientation_lists(self):
+        if self._orientation_lists_cache is not None:
+            return self._orientation_lists_cache
+        land, port = [], []
+        for p in self.image_files:
+            try:
+                with Image.open(p) as im:
+                    im_t = ImageOps.exif_transpose(im)
+                    if im_t.width >= im_t.height:
+                        land.append(p)
+                    else:
+                        port.append(p)
+            except Exception:
+                continue
+        self._orientation_lists_cache = (land, port)
+        return self._orientation_lists_cache
+
+    def _load_dual_source(self, path):
+        with Image.open(path) as raw_im:
+            im = ImageOps.exif_transpose(raw_im).convert("RGB")
+            im.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
+        return im, self._get_exif_cached(path), Path(path).name
+
+    def _activate_dual_pane(self, which):
+        if self._dual_active != which:
+            self._dual_active = which
+            self.schedule_preview_update()
+
+    def _step_dual(self, which, delta):
+        if not self.image_files:
+            return
+        land_paths, port_paths = self._get_orientation_lists()
+        paths = land_paths if which == "land" else port_paths
+        self._dual_active = which
+        if len(paths) <= 1:
+            return
+        if which == "land":
+            self._dual_land_index = (self._dual_land_index + delta) % len(paths)
+        else:
+            self._dual_port_index = (self._dual_port_index + delta) % len(paths)
+        self._cached_dual_sources = None
+        self.schedule_preview_update()
+
     def _get_dual_orientation_sources(self):
         if not self.image_files:
             l_im, l_meta = self.sample_landscape
             p_im, p_meta = self.sample_portrait
             return l_im, l_meta, "Landscape Sample", p_im, p_meta, "Portrait Sample"
 
-        self.single_preview_index = max(0, min(self.single_preview_index, len(self.image_files) - 1))
-        if self._cached_dual_sources and self._cached_dual_sources[0] == self.single_preview_index:
+        land_paths, port_paths = self._get_orientation_lists()
+        if not land_paths and not port_paths:
+            l_im, l_meta = self.sample_landscape
+            p_im, p_meta = self.sample_portrait
+            return l_im, l_meta, "Landscape Sample", p_im, p_meta, "Portrait Sample"
+
+        if land_paths:
+            self._dual_land_index = max(0, min(self._dual_land_index, len(land_paths) - 1))
+        if port_paths:
+            self._dual_port_index = max(0, min(self._dual_port_index, len(port_paths) - 1))
+
+        key = (self._dual_land_index, self._dual_port_index, len(self.image_files))
+        if self._cached_dual_sources and self._cached_dual_sources[0] == key:
             return self._cached_dual_sources[1:]
 
-        cur_im, cur_meta, cur_name = self._get_current_photo_source()
-        if cur_im.width >= cur_im.height:
-            land_im, land_meta, land_name = cur_im, cur_meta, cur_name
-            if "portrait" not in self._orientation_fallback_cache:
-                found = (None, None, None)
-                for p in self.image_files:
-                    try:
-                        with Image.open(p) as im:
-                            im_t = ImageOps.exif_transpose(im)
-                            if im_t.height > im_t.width:
-                                p_im = im_t.convert("RGB")
-                                p_im.thumbnail((1000, 1000), Image.Resampling.LANCZOS)
-                                found = (p_im, self._get_exif_cached(p), Path(p).name)
-                                break
-                    except Exception:
-                        continue
-                self._orientation_fallback_cache["portrait"] = found
-            port_im, port_meta, port_name = self._orientation_fallback_cache["portrait"]
-            if port_im is None:
-                port_im = make_simulated_opposite_orientation(land_im)
-                port_meta = land_meta
-                port_name = f"{land_name} (2:3 Crop)"
-        else:
-            port_im, port_meta, port_name = cur_im, cur_meta, cur_name
-            if "landscape" not in self._orientation_fallback_cache:
-                found = (None, None, None)
-                for p in self.image_files:
-                    try:
-                        with Image.open(p) as im:
-                            im_t = ImageOps.exif_transpose(im)
-                            if im_t.width >= im_t.height:
-                                l_im = im_t.convert("RGB")
-                                l_im.thumbnail((1000, 1000), Image.Resampling.LANCZOS)
-                                found = (l_im, self._get_exif_cached(p), Path(p).name)
-                                break
-                    except Exception:
-                        continue
-                self._orientation_fallback_cache["landscape"] = found
-            land_im, land_meta, land_name = self._orientation_fallback_cache["landscape"]
-            if land_im is None:
-                land_im = make_simulated_opposite_orientation(port_im)
-                land_meta = port_meta
-                land_name = f"{port_name} (3:2 Crop)"
+        land_im = port_im = None
+        land_meta = port_meta = None
+        land_name = port_name = ""
+        if land_paths:
+            land_im, land_meta, land_name = self._load_dual_source(land_paths[self._dual_land_index])
+        if port_paths:
+            port_im, port_meta, port_name = self._load_dual_source(port_paths[self._dual_port_index])
+        if land_im is None and port_im is not None:
+            land_im = make_simulated_opposite_orientation(port_im)
+            land_meta = port_meta
+            land_name = f"{port_name} (3:2 Crop)"
+        if port_im is None and land_im is not None:
+            port_im = make_simulated_opposite_orientation(land_im)
+            port_meta = land_meta
+            port_name = f"{land_name} (2:3 Crop)"
 
         result = (land_im, land_meta, land_name, port_im, port_meta, port_name)
-        self._cached_dual_sources = (self.single_preview_index, *result)
+        self._cached_dual_sources = (key, *result)
         return result
 
     def _get_stage_scaling(self) -> float:
@@ -2891,11 +2992,26 @@ class PhotoDeliveryApp(BaseWindowClass):
             img_w = max(160, int(580 * scale))
             img_h = max(80, int(295 * scale))
             card_frame_w = img_w + 12
-            card_frame_h = img_h + 30
+            card_frame_h = img_h + 32
             max_edge = min(740, max(420, int(740 * scale)))
 
             self.land_card.configure(width=card_frame_w, height=card_frame_h)
             self.port_card.configure(width=card_frame_w, height=card_frame_h)
+            self.land_card.configure(border_color=COLOR_ACCENT if self._dual_active == "land" else COLOR_BORDER)
+            self.port_card.configure(border_color=COLOR_ACCENT if self._dual_active == "port" else COLOR_BORDER)
+            _land_paths, _port_paths = self._get_orientation_lists()
+            _land_state = "normal" if len(_land_paths) > 1 else "disabled"
+            _port_state = "normal" if len(_port_paths) > 1 else "disabled"
+            self.dual_land_prev_btn.configure(state=_land_state)
+            self.dual_land_next_btn.configure(state=_land_state)
+            self.dual_port_prev_btn.configure(state=_port_state)
+            self.dual_port_next_btn.configure(state=_port_state)
+            if not self.image_files:
+                self.photo_counter_lbl.configure(text="Sample Preview")
+            elif self._dual_active == "land" and _land_paths:
+                self.photo_counter_lbl.configure(text=f"横 {self._dual_land_index + 1}/{len(_land_paths)}")
+            elif _port_paths:
+                self.photo_counter_lbl.configure(text=f"縦 {self._dual_port_index + 1}/{len(_port_paths)}")
 
             r_land = render_single_pattern(land_im, land_meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
             r_port = render_single_pattern(port_im, port_meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
@@ -2996,6 +3112,10 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.single_preview_index = 0
         self._cached_dual_sources = None
         self._cached_single_source = None
+        self._dual_land_index = 0
+        self._dual_port_index = 0
+        self._dual_active = "land"
+        self._orientation_lists_cache = None
         self._reset_preview_zoom()
         self._exif_cache.clear()
         self._orientation_fallback_cache.clear()
