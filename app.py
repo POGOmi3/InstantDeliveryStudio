@@ -1386,13 +1386,13 @@ class PatternListItem(ctk.CTkFrame):
 
 
 # ==========================================
-# メインウィンドウ (v4.7.1)
+# メインウィンドウ (v4.7.2)
 # ==========================================
 
 class PhotoDeliveryApp(BaseWindowClass):
     def __init__(self):
         super().__init__()
-        self.title("Instant Delivery & SNS Studio  —  v4.7.1")
+        self.title("Instant Delivery & SNS Studio  —  v4.7.2")
 
         screen_w = max(800, int(self.winfo_screenwidth()))
         screen_h = max(600, int(self.winfo_screenheight()))
@@ -1421,11 +1421,11 @@ class PhotoDeliveryApp(BaseWindowClass):
         self._cached_dual_sources = None
         self._cached_single_source = None
         self._exif_cache = {}
-        self._orientation_fallback_cache = {}
         self._dual_land_index = 0
         self._dual_port_index = 0
         self._dual_active = "land"
         self._orientation_lists_cache = None
+        self._last_preview_mode = "縦横向き比較"
         self._last_stage_size = (0, 0)
         self._zoom_level = 0
         self._zoom_center = (0.5, 0.5)
@@ -1445,6 +1445,7 @@ class PhotoDeliveryApp(BaseWindowClass):
 
         if not self._restore_autosave_if_exists():
             self._load_default_patterns()
+        self._last_preview_mode = self.preview_layout_mode.get()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close_window)
         self.schedule_preview_update()
@@ -1460,7 +1461,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         ).pack(side="left", padx=16)
 
         ctk.CTkLabel(
-            top_bar, text="v4.7.1", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
+            top_bar, text="v4.7.2", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
         ).pack(side="left")
 
         self.pro_mode_var = ctk.BooleanVar(value=True)
@@ -2209,22 +2210,22 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.land_card = ctk.CTkFrame(self.dual_stage, fg_color=COLOR_SURFACE, corner_radius=5, border_width=1, border_color=COLOR_BORDER)
         self.land_card.pack(expand=True, pady=(2, 3))
         self.land_card.pack_propagate(False)
-        land_head = ctk.CTkFrame(self.land_card, fg_color="transparent", height=22)
+        land_head = ctk.CTkFrame(self.land_card, fg_color="transparent", height=28)
         land_head.pack(fill="x", padx=6, pady=(3, 1))
         land_head.pack_propagate(False)
         self.dual_land_prev_btn = ctk.CTkButton(
-            land_head, text="‹", width=22, height=18, corner_radius=3,
+            land_head, text="‹", width=34, height=24, corner_radius=4,
             fg_color="transparent", hover_color=COLOR_INPUT,
-            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            font=ui_font(14, "bold"), text_color=COLOR_TEXT_SUB,
             command=lambda: self._step_dual("land", -1)
         )
         self.dual_land_prev_btn.pack(side="left")
         self.land_title = ctk.CTkLabel(land_head, text="LANDSCAPE", anchor="center", font=ui_font(11), text_color=COLOR_TEXT_SUB)
         self.land_title.pack(side="left", fill="x", expand=True, padx=2)
         self.dual_land_next_btn = ctk.CTkButton(
-            land_head, text="›", width=22, height=18, corner_radius=3,
+            land_head, text="›", width=34, height=24, corner_radius=4,
             fg_color="transparent", hover_color=COLOR_INPUT,
-            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            font=ui_font(14, "bold"), text_color=COLOR_TEXT_SUB,
             command=lambda: self._step_dual("land", 1)
         )
         self.dual_land_next_btn.pack(side="right")
@@ -2237,22 +2238,22 @@ class PhotoDeliveryApp(BaseWindowClass):
         self.port_card = ctk.CTkFrame(self.dual_stage, fg_color=COLOR_SURFACE, corner_radius=5, border_width=1, border_color=COLOR_BORDER)
         self.port_card.pack(expand=True, pady=(3, 2))
         self.port_card.pack_propagate(False)
-        port_head = ctk.CTkFrame(self.port_card, fg_color="transparent", height=22)
+        port_head = ctk.CTkFrame(self.port_card, fg_color="transparent", height=28)
         port_head.pack(fill="x", padx=6, pady=(3, 1))
         port_head.pack_propagate(False)
         self.dual_port_prev_btn = ctk.CTkButton(
-            port_head, text="‹", width=22, height=18, corner_radius=3,
+            port_head, text="‹", width=34, height=24, corner_radius=4,
             fg_color="transparent", hover_color=COLOR_INPUT,
-            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            font=ui_font(14, "bold"), text_color=COLOR_TEXT_SUB,
             command=lambda: self._step_dual("port", -1)
         )
         self.dual_port_prev_btn.pack(side="left")
         self.port_title = ctk.CTkLabel(port_head, text="PORTRAIT", anchor="center", font=ui_font(11), text_color=COLOR_TEXT_SUB)
         self.port_title.pack(side="left", fill="x", expand=True, padx=2)
         self.dual_port_next_btn = ctk.CTkButton(
-            port_head, text="›", width=22, height=18, corner_radius=3,
+            port_head, text="›", width=34, height=24, corner_radius=4,
             fg_color="transparent", hover_color=COLOR_INPUT,
-            font=ui_font(11, "bold"), text_color=COLOR_TEXT_SUB,
+            font=ui_font(14, "bold"), text_color=COLOR_TEXT_SUB,
             command=lambda: self._step_dual("port", 1)
         )
         self.dual_port_next_btn.pack(side="right")
@@ -2437,6 +2438,28 @@ class PhotoDeliveryApp(BaseWindowClass):
                 self._dual_port_index = port_paths.index(cur)
                 self._dual_active = "port"
                 self._cached_dual_sources = None
+        elif self._last_preview_mode == "縦横向き比較" and mode == "1枚拡大" and self.image_files:
+            land_paths, port_paths = self._get_orientation_lists()
+            target = None
+            if self._dual_active == "land":
+                if land_paths:
+                    idx = max(0, min(self._dual_land_index, len(land_paths) - 1))
+                    target = land_paths[idx]
+                elif port_paths:
+                    idx = max(0, min(self._dual_port_index, len(port_paths) - 1))
+                    target = port_paths[idx]
+            else:
+                if port_paths:
+                    idx = max(0, min(self._dual_port_index, len(port_paths) - 1))
+                    target = port_paths[idx]
+                elif land_paths:
+                    idx = max(0, min(self._dual_land_index, len(land_paths) - 1))
+                    target = land_paths[idx]
+            if target is not None and target in self.image_files:
+                self.single_preview_index = self.image_files.index(target)
+                self._cached_single_source = None
+        if mode is not None:
+            self._last_preview_mode = mode
         self.schedule_preview_update()
 
     def _reset_preview_zoom(self):
@@ -2998,7 +3021,7 @@ class PhotoDeliveryApp(BaseWindowClass):
             img_w = max(160, int(580 * scale))
             img_h = max(80, int(295 * scale))
             card_frame_w = img_w + 12
-            card_frame_h = img_h + 32
+            card_frame_h = img_h + 38
             max_edge = min(740, max(420, int(740 * scale)))
 
             self.land_card.configure(width=card_frame_w, height=card_frame_h)
@@ -3016,8 +3039,14 @@ class PhotoDeliveryApp(BaseWindowClass):
                 self.photo_counter_lbl.configure(text="Sample Preview")
             elif self._dual_active == "land" and _land_paths:
                 self.photo_counter_lbl.configure(text=f"横 {self._dual_land_index + 1}/{len(_land_paths)}")
+            elif self._dual_active == "port" and _port_paths:
+                self.photo_counter_lbl.configure(text=f"縦 {self._dual_port_index + 1}/{len(_port_paths)}")
+            elif _land_paths:
+                self.photo_counter_lbl.configure(text=f"横 {self._dual_land_index + 1}/{len(_land_paths)}")
             elif _port_paths:
                 self.photo_counter_lbl.configure(text=f"縦 {self._dual_port_index + 1}/{len(_port_paths)}")
+            else:
+                self.photo_counter_lbl.configure(text="Sample Preview")
 
             r_land = render_single_pattern(land_im, land_meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
             r_port = render_single_pattern(port_im, port_meta, pattern, wm_cfgs, cap_cfg, preview_max_edge=max_edge)
@@ -3124,7 +3153,6 @@ class PhotoDeliveryApp(BaseWindowClass):
         self._orientation_lists_cache = None
         self._reset_preview_zoom()
         self._exif_cache.clear()
-        self._orientation_fallback_cache.clear()
 
         parent_name = Path(collected[0]).parent.name
         self.drop_label.configure(text=f"{len(collected)} 枚読込済  ({parent_name})", text_color="#4ade80")
