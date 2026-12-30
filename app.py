@@ -1386,13 +1386,13 @@ class PatternListItem(ctk.CTkFrame):
 
 
 # ==========================================
-# メインウィンドウ (v4.7.0)
+# メインウィンドウ (v4.7.1)
 # ==========================================
 
 class PhotoDeliveryApp(BaseWindowClass):
     def __init__(self):
         super().__init__()
-        self.title("Instant Delivery & SNS Studio  —  v4.7.0")
+        self.title("Instant Delivery & SNS Studio  —  v4.7.1")
 
         screen_w = max(800, int(self.winfo_screenwidth()))
         screen_h = max(600, int(self.winfo_screenheight()))
@@ -1460,7 +1460,7 @@ class PhotoDeliveryApp(BaseWindowClass):
         ).pack(side="left", padx=16)
 
         ctk.CTkLabel(
-            top_bar, text="v4.7.0", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
+            top_bar, text="v4.7.1", height=24, font=ui_font(11), text_color=COLOR_TEXT_MUTED
         ).pack(side="left")
 
         self.pro_mode_var = ctk.BooleanVar(value=True)
@@ -2526,8 +2526,14 @@ class PhotoDeliveryApp(BaseWindowClass):
         for p in self.image_files:
             try:
                 with Image.open(p) as im:
-                    im_t = ImageOps.exif_transpose(im)
-                    if im_t.width >= im_t.height:
+                    w, h = im.size
+                    try:
+                        ori = im.getexif().get(274, 1)
+                    except Exception:
+                        ori = 1
+                    if ori in (5, 6, 7, 8):
+                        w, h = h, w
+                    if w >= h:
                         land.append(p)
                     else:
                         port.append(p)
